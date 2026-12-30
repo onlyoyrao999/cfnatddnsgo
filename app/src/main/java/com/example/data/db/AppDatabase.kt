@@ -19,10 +19,10 @@ import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface ScannedIpDao {
-    @Query("SELECT * FROM saved_ips ORDER BY latencyMs ASC")
+    @Query("SELECT * FROM saved_ips ORDER BY speedMbps DESC, latencyMs ASC")
     fun getAllSavedIps(): Flow<List<ScannedIpEntity>>
 
-    @Query("SELECT * FROM saved_ips WHERE isFavorite = 1 ORDER BY latencyMs ASC")
+    @Query("SELECT * FROM saved_ips WHERE isFavorite = 1 ORDER BY speedMbps DESC, latencyMs ASC")
     fun getFavoriteIps(): Flow<List<ScannedIpEntity>>
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
@@ -82,7 +82,7 @@ interface CfDnsRuleDao {
 
 @Database(
     entities = [ScannedIpEntity::class, ScanHistoryEntity::class, CfDnsRuleEntity::class],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -93,6 +93,25 @@ abstract class AppDatabase : RoomDatabase() {
     companion object {
         @Volatile
         private var INSTANCE: AppDatabase? = null
+
+        // v3 -> v4: saved_ips 增加 speedMbps 列（整表重建，保留数据）
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `saved_ips_new` (" +
+                        "`ip` TEXT NOT NULL, `dataCenter` TEXT NOT NULL, `region` TEXT NOT NULL, " +
+                        "`city` TEXT NOT NULL, `latencyMs` INTEGER NOT NULL, `testedAt` INTEGER NOT NULL, " +
+                        "`ipVersion` TEXT NOT NULL, `isFavorite` INTEGER NOT NULL, `port` INTEGER NOT NULL, " +
+                        "`speedMbps` REAL NOT NULL DEFAULT 0.0, PRIMARY KEY(`ip`))"
+                )
+                db.execSQL(
+                    "INSERT OR REPLACE INTO `saved_ips_new` (ip, dataCenter, region, city, latencyMs, testedAt, ipVersion, isFavorite, port, speedMbps) " +
+                        "SELECT ip, dataCenter, region, city, latencyMs, testedAt, ipVersion, isFavorite, port, 0.0 FROM `saved_ips`"
+                )
+                db.execSQL("DROP TABLE `saved_ips`")
+                db.execSQL("ALTER TABLE `saved_ips_new` RENAME TO `saved_ips`")
+            }
+        }
 
         private val MIGRATION_2_3 = object : Migration(2, 3) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -111,7 +130,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "cf_ip_scanner.db"
                 )
-                    .addMigrations(MIGRATION_2_3)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration()
                     .build()
                 INSTANCE = instance

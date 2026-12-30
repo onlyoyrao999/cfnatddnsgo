@@ -83,7 +83,8 @@ class MainViewModel(
                                 city = entity.city,
                                 latencyMs = entity.latencyMs,
                                 testedAt = entity.testedAt,
-                                ipVersion = entity.ipVersion
+                                ipVersion = entity.ipVersion,
+                                speedMbps = entity.speedMbps
                             )
                         }
                         // Only load them if they match the ones we actually saved in the last scan
@@ -134,6 +135,14 @@ class MainViewModel(
     private val _isAutoSyncEnabled = MutableStateFlow(prefs.getBoolean("sc_autoSync", true))
     val isAutoSyncEnabled: StateFlow<Boolean> = _isAutoSyncEnabled.asStateFlow()
 
+    private val _speedThreshold = MutableStateFlow(prefs.getFloat("speed_threshold_mbps", 10f))
+    val speedThreshold: StateFlow<Float> = _speedThreshold.asStateFlow()
+
+    fun setSpeedThreshold(mbps: Float) {
+        _speedThreshold.value = mbps
+        prefs.edit().putFloat("speed_threshold_mbps", mbps).apply()
+    }
+
     fun setAutoSyncEnabled(enabled: Boolean) {
         _isAutoSyncEnabled.value = enabled
         prefs.edit().putBoolean("sc_autoSync", enabled).apply()
@@ -149,15 +158,18 @@ class MainViewModel(
             val config = _scanConfig.value
             scannerEngine.startScan(config)
 
+            // 扫描停后测速，只留速度达标的入库并同步
+            val qualified = scannerEngine.runSpeedTest(_speedThreshold.value.toDouble(), config.port)
+
             // Save history when scan completes
             val state = scannerEngine.progressState.value
-            if (state.results.isNotEmpty()) {
-                val best = state.results.first()
+            if (qualified.isNotEmpty()) {
+                val best = qualified.first()
                 repository.addHistory(
                     ScanHistoryEntity(
                         ipType = config.ipType,
                         totalScanned = state.scannedCount,
-                        validFound = state.validCount,
+                        validFound = qualified.size,
                         bestIp = best.ip,
                         bestLatencyMs = best.latencyMs,
                         bestColo = best.dataCenter
@@ -168,7 +180,7 @@ class MainViewModel(
                 val favoriteMap = currentSaved.associate { it.ip to it.isFavorite }
 
                 // Save top scanned IPs into database automatically
-                val entities = state.results.map { ip ->
+                val entities = qualified.map { ip ->
                     ScannedIpEntity(
                         ip = ip.ip,
                         dataCenter = ip.dataCenter,
@@ -178,18 +190,19 @@ class MainViewModel(
                         testedAt = ip.testedAt,
                         ipVersion = ip.ipVersion,
                         isFavorite = favoriteMap[ip.ip] ?: false,
-                        port = config.port
+                        port = config.port,
+                        speedMbps = ip.speedMbps
                     )
                 }
                 repository.saveIps(entities)
                 
                 // Store exactly which IPs were in this scan, to perfectly restore them on next boot
-                val ipString = state.results.joinToString(",") { it.ip }
+                val ipString = qualified.joinToString(",") { it.ip }
                 prefs.edit().putString("last_scan_ips", ipString).apply()
 
                 // Auto-sync enabled Cloudflare DNS rules
                 if (_isAutoSyncEnabled.value) {
-                    autoSyncEnabledDnsRules(state.results)
+                    autoSyncEnabledDnsRules(qualified)
                 }
             }
         }
@@ -411,7 +424,8 @@ class MainViewModel(
                 latencyMs = ip.latencyMs,
                 testedAt = System.currentTimeMillis(),
                 ipVersion = ip.ipVersion,
-                isFavorite = true
+                isFavorite = true,
+                speedMbps = ip.speedMbps
             )
             repository.saveIp(entity)
         }

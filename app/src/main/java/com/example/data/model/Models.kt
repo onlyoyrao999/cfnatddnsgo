@@ -1,5 +1,6 @@
 package com.example.data.model
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.PrimaryKey
 
@@ -15,7 +16,8 @@ data class ScannedIp(
     val isValid: Boolean = true,
     val testedAt: Long = System.currentTimeMillis(),
     val ipVersion: String = "4", // "4" or "6"
-    val isFavorite: Boolean = false
+    val isFavorite: Boolean = false,
+    val speedMbps: Double = 0.0
 )
 
 /**
@@ -77,7 +79,8 @@ data class ScannedIpEntity(
     val testedAt: Long,
     val ipVersion: String,
     val isFavorite: Boolean = true,
-    val port: Int = 443
+    val port: Int = 443,
+    @ColumnInfo(defaultValue = "0.0") val speedMbps: Double = 0.0
 )
 
 /**

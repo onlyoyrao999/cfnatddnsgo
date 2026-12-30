@@ -687,6 +687,23 @@ fun ScannedIpCard(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
+                if (scannedIp.speedMbps > 0) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(PingGreenFast.copy(alpha = 0.2f))
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "${"%.1f".format(scannedIp.speedMbps)} Mbps",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                color = PingGreenFast,
+                                fontWeight = FontWeight.Bold
+                            )
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                }
                 // Latency Badge
                 Box(
                     modifier = Modifier

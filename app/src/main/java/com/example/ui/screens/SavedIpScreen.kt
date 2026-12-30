@@ -30,8 +30,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -112,6 +115,49 @@ fun SavedIpScreen(
                         tint = PingRedSlow
                     )
                 }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
+        // 入库速度门槛设置
+        val speedThreshold by viewModel.speedThreshold.collectAsState()
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(14.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(modifier = Modifier.padding(12.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "入库速度门槛",
+                        style = MaterialTheme.typography.bodyMedium.copy(color = OffWhiteText)
+                    )
+                    Text(
+                        text = "≥ ${speedThreshold.toInt()} Mbps",
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            color = CfOrangePrimary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    )
+                }
+                Slider(
+                    value = speedThreshold,
+                    onValueChange = { viewModel.setSpeedThreshold(it) },
+                    valueRange = 0f..100f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = CfOrangePrimary,
+                        activeTrackColor = CfOrangePrimary
+                    )
+                )
+                Text(
+                    text = "扫描后测速，速度达到门槛的 IP 才存入本地储存",
+                    style = MaterialTheme.typography.bodySmall.copy(color = MutedText)
+                )
             }
         }
 
@@ -252,6 +298,23 @@ fun SavedIpItemCard(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
+                if (entity.speedMbps > 0) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(PingGreenFast.copy(alpha = 0.2f))
+                            .padding(horizontal = 10.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "${"%.1f".format(entity.speedMbps)} Mbps",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                color = PingGreenFast,
+                                fontWeight = FontWeight.Bold
+                            )
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                }
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
