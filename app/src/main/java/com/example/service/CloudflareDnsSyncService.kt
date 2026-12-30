@@ -80,6 +80,10 @@ class CloudflareDnsSyncService {
             val desiredSet = desiredIps.toSet()
             val existingMatchingIps = mutableSetOf<String>()
             val recordsToDelete = mutableListOf<String>()
+            // 没满上限时保留旧记录补齐：旧记录可占的名额 = 上限 - 本次新 IP 数
+            val keepOldQuota = (rule.maxIpCount.coerceAtLeast(1) - desiredIps.size).coerceAtLeast(0)
+            var keptOldCount = 0
+            val keptContents = mutableSetOf<String>()
 
             if (recordsArray != null) {
                 for (i in 0 until recordsArray.length()) {
@@ -93,8 +97,13 @@ class CloudflareDnsSyncService {
                         if (desiredSet.contains(rContent) && !existingMatchingIps.contains(rContent)) {
                             // Valid matching record!
                             existingMatchingIps.add(rContent)
+                            keptContents.add(rContent)
+                        } else if (!keptContents.contains(rContent) && keptOldCount < keepOldQuota) {
+                            // 本次没满上限，保留旧记录补齐
+                            keptOldCount++
+                            keptContents.add(rContent)
                         } else {
-                            // Extra record or old IP not in desired set -> mark for deletion
+                            // 超出上限的旧记录或重复记录 -> 删除
                             recordsToDelete.add(rId)
                         }
                     }
