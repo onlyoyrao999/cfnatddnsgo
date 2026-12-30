@@ -7,6 +7,7 @@ import com.example.data.network.CloudflareCidrs
 import com.example.data.network.CloudflareLocations
 import com.example.data.network.IpGenerator
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -75,7 +76,12 @@ class IpScannerEngine(private val context: Context) {
         )
     }
 
-    suspend fun startScan(config: ScanConfig) = withContext(Dispatchers.IO) {
+    suspend fun startScan(
+        config: ScanConfig,
+        historicalIps: List<String> = emptyList(),
+        onIpFound: suspend (List<ScannedIp>) -> Unit = {},
+        onHistoricalResult: suspend (tested: List<String>, alive: Set<String>) -> Unit = { _, _ -> }
+    ) = withContext(Dispatchers.IO) {
         isCancelled = false
         _progressState.value = _progressState.value.copy(
             isScanning = true,
@@ -99,8 +105,9 @@ class IpScannerEngine(private val context: Context) {
             config.coloFilter.split(",").map { it.trim().uppercase() }.filter { it.isNotEmpty() }
         } else emptyList()
         val isAllRegions = filters.isEmpty() || filters.contains("ALL")
-        val maxPerColo = config.maxPerColo
-        val coloCounts = ConcurrentHashMap<String, AtomicInteger>()
+        val maxPerColoGlobal = config.maxPerColo
+        val coloLimits = config.coloLimits
+        
 
         val goalMet = java.util.concurrent.atomic.AtomicBoolean(false)
         val scannedCounter = AtomicInteger(0)
@@ -109,12 +116,32 @@ class IpScannerEngine(private val context: Context) {
         val resultsQueue = ConcurrentLinkedQueue<ScannedIp>(existingResults)
         
         var batchCount = 0
+        var hasTestedHistorical = false
 
         while (!isCancelled && !goalMet.get()) {
-            val candidateIps = if (isIpv6) {
-                IpGenerator.getRandomIPv6s(cidrs, count = config.ipCount)
+            var batchIsHistorical = false
+            var historicalTested: List<String> = emptyList()
+            val historicalAlive = ConcurrentHashMap.newKeySet<String>()
+            val historicalActuallyTested = ConcurrentHashMap.newKeySet<String>()
+            val candidateIps = if (!hasTestedHistorical && historicalIps.isNotEmpty()) {
+                hasTestedHistorical = true
+                val filteredHistorical = historicalIps.filter {
+                    (isIpv6 && it.contains(":")) || (!isIpv6 && it.contains("."))
+                }
+                if (filteredHistorical.isNotEmpty()) {
+                    batchIsHistorical = true
+                    historicalTested = filteredHistorical
+                    filteredHistorical
+                } else {
+                    if (isIpv6) IpGenerator.getRandomIPv6s(cidrs, count = config.ipCount)
+                    else IpGenerator.getRandomIPv4s(cidrs, count = config.ipCount)
+                }
             } else {
-                IpGenerator.getRandomIPv4s(cidrs, count = config.ipCount)
+                if (isIpv6) {
+                    IpGenerator.getRandomIPv6s(cidrs, count = config.ipCount)
+                } else {
+                    IpGenerator.getRandomIPv4s(cidrs, count = config.ipCount)
+                }
             }
 
             if (candidateIps.isEmpty()) {
@@ -151,6 +178,9 @@ class IpScannerEngine(private val context: Context) {
                         semaphore.withPermit {
                             if (isCancelled || goalMet.get()) return@withPermit
 
+                            if (batchIsHistorical) {
+                                historicalActuallyTested.add(ipAddr)
+                            }
                             val scannedIp = testIpAddress(
                                 ip = ipAddr,
                                 port = config.port,
@@ -163,6 +193,11 @@ class IpScannerEngine(private val context: Context) {
                             val currentScanned = scannedCounter.incrementAndGet()
 
                             if (scannedIp != null && scannedIp.isValid && !scannedIp.dataCenter.equals("CF", ignoreCase = true)) {
+                                // Passed the real connectivity test: this historical IP is
+                                // alive, regardless of colo filter / per-colo quota below.
+                                if (batchIsHistorical) {
+                                    historicalAlive.add(scannedIp.ip)
+                                }
                                 var matchesFilter = true
                                 if (!isAllRegions && filters.isNotEmpty()) {
                                     matchesFilter = filters.any { filter ->
@@ -172,18 +207,40 @@ class IpScannerEngine(private val context: Context) {
 
                                 if (matchesFilter) {
                                     val colo = scannedIp.dataCenter
-                                    val coloCount = coloCounts.getOrPut(colo) { AtomicInteger(0) }
+                                    val limit = coloLimits[colo.uppercase()] ?: maxPerColoGlobal
+                                    
+                                    var isAddedOrUpdated = false
+                                    synchronized(resultsQueue) {
+                                        val currentRegionIps = resultsQueue.filter { it.dataCenter.equals(colo, true) }
+                                        if (currentRegionIps.size < limit) {
+                                            resultsQueue.add(scannedIp)
+                                            isAddedOrUpdated = true
+                                        } else {
+                                            val slowest = currentRegionIps.maxByOrNull { it.latencyMs }
+                                            if (slowest != null && scannedIp.latencyMs < slowest.latencyMs) {
+                                                resultsQueue.remove(slowest)
+                                                resultsQueue.add(scannedIp)
+                                                isAddedOrUpdated = true
+                                            }
+                                        }
+                                    }
 
-                                    if (coloCount.get() < maxPerColo) {
-                                        coloCount.incrementAndGet()
-                                        validCounter.incrementAndGet()
-                                        resultsQueue.add(scannedIp)
+                                    if (isAddedOrUpdated) {
+                                        validCounter.set(resultsQueue.size)
+                                        
+                                        // Real-time callback for DNS sync
+                                        val currentList = resultsQueue.toList()
+                                        CoroutineScope(Dispatchers.Default).launch {
+                                            onIpFound(currentList)
+                                        }
 
                                         if (!isAllRegions && filters.isNotEmpty()) {
                                             val allMet = filters.all { f ->
-                                                (coloCounts[f.uppercase()]?.get() ?: 0) >= maxPerColo
+                                                val targetLimit = coloLimits[f.uppercase()] ?: maxPerColoGlobal
+                                                val count = resultsQueue.count { it.dataCenter.equals(f, true) }
+                                                count >= targetLimit
                                             }
-                                            if (allMet) {
+                                            if (allMet && config.ipCount < 10000) {
                                                 goalMet.set(true)
                                             }
                                         }
@@ -195,7 +252,7 @@ class IpScannerEngine(private val context: Context) {
                             if (currentScanned % 5 == 0 || currentScanned == total) {
                                 val uniqueSorted = resultsQueue.distinctBy { it.ip }.sortedBy { it.latencyMs }
                                 val validList = uniqueSorted.groupBy { it.dataCenter.uppercase() }
-                                    .flatMap { it.value.take(maxPerColo) }
+                                    .flatMap { it.value.take(coloLimits[it.key] ?: maxPerColoGlobal) }
                                     .sortedBy { it.latencyMs }
                                 val pct = currentScanned.toFloat() / total.toFloat()
 
@@ -214,12 +271,25 @@ class IpScannerEngine(private val context: Context) {
                 }
             }
 
-            if (isAllRegions) break // Only scan once if ALL is selected
+            // Report the historical batch outcome so dead IPs can be pruned from
+            // the local store. Skipped when the scan was cancelled mid-batch,
+            // because untested IPs must not be treated as dead.
+            if (batchIsHistorical && !isCancelled) {
+                onHistoricalResult(historicalActuallyTested.toList(), historicalAlive.toSet())
+            }
+
+            // Only scan once if ALL is selected, unless ipCount is 10000 (Unlimited)
+            if (isAllRegions && config.ipCount < 10000) {
+                if (hasTestedHistorical && batchCount == 1) {
+                    continue
+                }
+                break
+            }
         }
 
         val finalUniqueSorted = resultsQueue.distinctBy { it.ip }.sortedBy { it.latencyMs }
         val finalResults = finalUniqueSorted.groupBy { it.dataCenter.uppercase() }
-            .flatMap { it.value.take(maxPerColo) }
+            .flatMap { it.value.take(coloLimits[it.key] ?: maxPerColoGlobal) }
             .sortedBy { it.latencyMs }
             
         _progressState.value = _progressState.value.copy(
@@ -234,12 +304,15 @@ class IpScannerEngine(private val context: Context) {
     }
 
 
-
     /**
      * 扫描后测速：对扫到的 IP 逐个真走 IP 下载测速（同 Senflare test_ip_speed），
      * 只保留速度 >= thresholdMbps 的，按速度从快到慢排，更新到 progressState 并返回。
      */
-    suspend fun runSpeedTest(thresholdMbps: Double, port: Int = 443): List<ScannedIp> = withContext(Dispatchers.IO) {
+    suspend fun runSpeedTest(
+        thresholdMbps: Double,
+        port: Int = 443,
+        onQualified: (suspend (ScannedIp) -> Unit)? = null
+    ): List<ScannedIp> = withContext(Dispatchers.IO) {
         val candidates = _progressState.value.results
         if (candidates.isEmpty()) return@withContext emptyList()
         isCancelled = false
@@ -258,7 +331,12 @@ class IpScannerEngine(private val context: Context) {
                     semaphore.withPermit {
                         if (isCancelled) return@withPermit
                         val speed = testIpSpeed(candidate.ip, port)
-                        tested.add(candidate.copy(speedMbps = speed))
+                        val withSpeed = candidate.copy(speedMbps = speed)
+                        tested.add(withSpeed)
+                        if (speed >= thresholdMbps) {
+                            // 达标立刻入库，不等全部测完
+                            try { onQualified?.invoke(withSpeed) } catch (_: Exception) {}
+                        }
                         val done = doneCounter.incrementAndGet()
                         val qualifiedSoFar = tested.filter { it.speedMbps >= thresholdMbps }
                             .sortedByDescending { it.speedMbps }

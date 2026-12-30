@@ -168,7 +168,7 @@ fun ScannerScreen(
 
         Spacer(modifier = Modifier.height(12.dp))
 
-        val displayResults = remember(scanProgress.results, scanConfig.coloFilter) {
+        val displayResults = remember(scanProgress.results, scanConfig.coloFilter, scanConfig.coloLimits, scanConfig.maxPerColo) {
             val uniqueResults = scanProgress.results.distinctBy { it.ip }
             val filteredResults = if (scanConfig.coloFilter.isNotBlank()) {
                 val filters = scanConfig.coloFilter.split(",").map { it.trim().uppercase() }
@@ -183,9 +183,14 @@ fun ScannerScreen(
                 uniqueResults
             }
             
-            // Limit to max 10 IPs per datacenter
+            // Limit per datacenter to that region's configured quota
+            // (coloLimits for the region, falling back to maxPerColo)
+            val normalizedColoLimits = scanConfig.coloLimits.mapKeys { it.key.uppercase() }
             filteredResults.groupBy { it.dataCenter.uppercase() }
-                .flatMap { it.value.sortedBy { ip -> ip.latencyMs }.take(10) }
+                .flatMap { entry ->
+                    val limit = normalizedColoLimits[entry.key] ?: scanConfig.maxPerColo
+                    entry.value.sortedBy { ip -> ip.latencyMs }.take(limit)
+                }
                 .sortedBy { it.latencyMs }
         }
 
@@ -438,6 +443,7 @@ fun ScanConfigCard(
                     value = scanConfig.maxThreads.toFloat(),
                     onValueChange = { onConfigChange(scanConfig.copy(maxThreads = it.toInt())) },
                     valueRange = 10f..200f,
+                    steps = 18,
                     colors = SliderDefaults.colors(thumbColor = CfOrangePrimary, activeTrackColor = CfOrangePrimary)
                 )
             }
@@ -455,6 +461,7 @@ fun ScanConfigCard(
                     value = scanConfig.delayMs.toFloat(),
                     onValueChange = { onConfigChange(scanConfig.copy(delayMs = it.toInt())) },
                     valueRange = 100f..1000f,
+                    steps = 17,
                     colors = SliderDefaults.colors(thumbColor = CfOrangePrimary, activeTrackColor = CfOrangePrimary)
                 )
             }
@@ -466,32 +473,18 @@ fun ScanConfigCard(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text("目标 IP 数量", style = MaterialTheme.typography.bodyMedium.copy(color = OffWhiteText))
-                    Text("${scanConfig.ipCount} IPs", style = MaterialTheme.typography.bodyMedium.copy(color = CfOrangePrimary, fontWeight = FontWeight.Bold))
+                    val countText = if (scanConfig.ipCount >= 10000) "无限制" else "${scanConfig.ipCount} IPs"
+                    Text(countText, style = MaterialTheme.typography.bodyMedium.copy(color = CfOrangePrimary, fontWeight = FontWeight.Bold))
                 }
                 Slider(
                     value = scanConfig.ipCount.toFloat(),
                     onValueChange = { onConfigChange(scanConfig.copy(ipCount = it.toInt())) },
-                    valueRange = 100f..3000f,
+                    valueRange = 100f..10000f,
+                    steps = 98,
                     colors = SliderDefaults.colors(thumbColor = CfOrangePrimary, activeTrackColor = CfOrangePrimary)
                 )
             }
             
-            // maxPerColo Slider
-            Spacer(modifier = Modifier.height(16.dp))
-            Column {
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("每个地区合格数", style = MaterialTheme.typography.bodyMedium.copy(color = OffWhiteText))
-                    Text("${scanConfig.maxPerColo} 个", style = MaterialTheme.typography.bodyMedium.copy(color = CfOrangePrimary, fontWeight = FontWeight.Bold))
-                }
-                Slider(
-                    value = scanConfig.maxPerColo.toFloat(),
-                    onValueChange = { onConfigChange(scanConfig.copy(maxPerColo = it.toInt())) },
-                    valueRange = 1f..20f,
-                    steps = 18,
-                    colors = SliderDefaults.colors(thumbColor = CfOrangePrimary, activeTrackColor = CfOrangePrimary)
-                )
-            }
-
             // Custom Datacenter Filter
             OutlinedTextField(
                 value = scanConfig.coloFilter,
@@ -506,6 +499,34 @@ fun ScanConfigCard(
                     unfocusedBorderColor = MutedText
                 )
             )
+
+            val parsedFilters = if (scanConfig.coloFilter.isNotBlank()) {
+                scanConfig.coloFilter.split(",").map { it.trim().uppercase() }.filter { it.isNotEmpty() && it != "ALL" }
+            } else emptyList()
+
+            if (parsedFilters.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(16.dp))
+                parsedFilters.forEach { region ->
+                    val regionLimit = scanConfig.coloLimits[region] ?: 10
+                    Column {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("$region 区域合格数", style = MaterialTheme.typography.bodyMedium.copy(color = OffWhiteText))
+                            Text("$regionLimit 个", style = MaterialTheme.typography.bodyMedium.copy(color = CfOrangePrimary, fontWeight = FontWeight.Bold))
+                        }
+                        Slider(
+                            value = regionLimit.toFloat(),
+                            onValueChange = { newValue ->
+                                val newLimits = scanConfig.coloLimits.toMutableMap()
+                                newLimits[region] = newValue.toInt()
+                                onConfigChange(scanConfig.copy(coloLimits = newLimits))
+                            },
+                            valueRange = 1f..100f,
+                            steps = 98,
+                            colors = SliderDefaults.colors(thumbColor = CfOrangePrimary, activeTrackColor = CfOrangePrimary)
+                        )
+                    }
+                }
+            }
 
             // Custom Target Domain
             OutlinedTextField(
@@ -647,46 +668,67 @@ fun ScannedIpCard(
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+                .padding(12.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = scannedIp.ip,
+                    maxLines = 1,
+                    softWrap = false,
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.Bold,
                         color = OffWhiteText
                     )
                 )
-                Spacer(modifier = Modifier.height(6.dp))
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(CfOrangePrimary.copy(alpha = 0.2f))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = scannedIp.dataCenter,
-                            style = MaterialTheme.typography.labelMedium.copy(
-                                color = CfOrangePrimary,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        )
-                    }
-                    Spacer(modifier = Modifier.width(8.dp))
+                Spacer(modifier = Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(CfOrangePrimary.copy(alpha = 0.2f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
                     Text(
-                        text = "${scannedIp.city.ifEmpty { "Cloudflare 边缘节点" }} • ${scannedIp.region}",
-                        style = MaterialTheme.typography.bodySmall.copy(color = MutedText)
+                        text = scannedIp.dataCenter,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            color = CfOrangePrimary,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                    )
+                }
+                Spacer(modifier = Modifier.weight(1f))
+                IconButton(
+                    onClick = onSetAsProxy,
+                    modifier = Modifier.testTag("set_proxy_target_button_${scannedIp.ip}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Router,
+                        contentDescription = "Set as Proxy",
+                        tint = NeonCyan
+                    )
+                }
+                IconButton(
+                    onClick = onSave,
+                    modifier = Modifier.testTag("save_ip_button_${scannedIp.ip}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.FavoriteBorder,
+                        contentDescription = "Save IP",
+                        tint = CfOrangeSecondary
                     )
                 }
             }
-
+            Spacer(modifier = Modifier.height(4.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "${scannedIp.city.ifEmpty { "Cloudflare 边缘节点" }} • ${scannedIp.region}",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall.copy(color = MutedText)
+                )
                 if (scannedIp.speedMbps > 0) {
                     Box(
                         modifier = Modifier
@@ -704,7 +746,6 @@ fun ScannedIpCard(
                     }
                     Spacer(modifier = Modifier.width(8.dp))
                 }
-                // Latency Badge
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
@@ -717,32 +758,6 @@ fun ScannedIpCard(
                             color = latencyColor,
                             fontWeight = FontWeight.Bold
                         )
-                    )
-                }
-
-                Spacer(modifier = Modifier.width(8.dp))
-
-                // Set as Proxy Target Button
-                IconButton(
-                    onClick = onSetAsProxy,
-                    modifier = Modifier.testTag("set_proxy_target_button_${scannedIp.ip}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Router,
-                        contentDescription = "Set as Proxy",
-                        tint = NeonCyan
-                    )
-                }
-
-                // Favorite Button
-                IconButton(
-                    onClick = onSave,
-                    modifier = Modifier.testTag("save_ip_button_${scannedIp.ip}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.FavoriteBorder,
-                        contentDescription = "Save IP",
-                        tint = CfOrangeSecondary
                     )
                 }
             }

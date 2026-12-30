@@ -9,6 +9,7 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.data.db.IpRepository
 import com.example.data.model.CfDnsRuleEntity
+import com.example.data.model.CfGlobalConfig
 import com.example.data.model.ProxyStatus
 import com.example.data.model.ScanConfig
 import com.example.data.model.ScanHistoryEntity
@@ -23,8 +24,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 
 import android.content.SharedPreferences
 
@@ -98,6 +101,14 @@ class MainViewModel(
     }
 
     private fun loadScanConfig(): ScanConfig {
+        val coloLimitsStr = prefs.getString("sc_coloLimits", "") ?: ""
+        val coloLimits = coloLimitsStr.split(",").mapNotNull {
+            val parts = it.split(":")
+            if (parts.size == 2) {
+                parts[0] to (parts[1].toIntOrNull() ?: 10)
+            } else null
+        }.toMap()
+        
         return ScanConfig(
             ipType = prefs.getString("sc_ipType", "4") ?: "4",
             port = prefs.getInt("sc_port", 443),
@@ -109,11 +120,13 @@ class MainViewModel(
             random = prefs.getBoolean("sc_random", true),
             ipCount = prefs.getInt("sc_ipCount", 2000),
             useTls = prefs.getBoolean("sc_useTls", true),
-            maxPerColo = prefs.getInt("sc_maxPerColo", 10)
+            maxPerColo = prefs.getInt("sc_maxPerColo", 10),
+            coloLimits = coloLimits
         )
     }
 
     private fun saveScanConfig(config: ScanConfig) {
+        val coloLimitsStr = config.coloLimits.entries.joinToString(",") { "${it.key}:${it.value}" }
         prefs.edit().apply {
             putString("sc_ipType", config.ipType)
             putInt("sc_port", config.port)
@@ -126,6 +139,7 @@ class MainViewModel(
             putInt("sc_ipCount", config.ipCount)
             putBoolean("sc_useTls", config.useTls)
             putInt("sc_maxPerColo", config.maxPerColo)
+            putString("sc_coloLimits", coloLimitsStr)
         }.apply()
     }
 
@@ -134,6 +148,69 @@ class MainViewModel(
 
     private val _isAutoSyncEnabled = MutableStateFlow(prefs.getBoolean("sc_autoSync", true))
     val isAutoSyncEnabled: StateFlow<Boolean> = _isAutoSyncEnabled.asStateFlow()
+
+    // Global Cloudflare account config (Zone ID / email / API key), shared by all rules.
+    private fun loadCfGlobalConfig(): CfGlobalConfig = CfGlobalConfig(
+        zoneId = prefs.getString("cf_global_zone_id", "") ?: "",
+        email = prefs.getString("cf_global_email", "") ?: "",
+        apiKey = prefs.getString("cf_global_api_key", "") ?: ""
+    )
+
+    private val _cfGlobalConfig = MutableStateFlow(loadCfGlobalConfig())
+    val cfGlobalConfig: StateFlow<CfGlobalConfig> = _cfGlobalConfig.asStateFlow()
+
+    fun saveCfGlobalConfig(config: CfGlobalConfig) {
+        _cfGlobalConfig.value = config
+        prefs.edit().apply {
+            putString("cf_global_zone_id", config.zoneId.trim())
+            putString("cf_global_email", config.email.trim())
+            putString("cf_global_api_key", config.apiKey.trim())
+        }.apply()
+    }
+
+    init {
+        // One-time migration: if the global config is still empty, seed it from
+        // the first existing rule that carries credentials, so users upgrading
+        // from per-rule credentials do not have to type them again.
+        viewModelScope.launch {
+            if (!_cfGlobalConfig.value.isConfigured) {
+                val rules = repository.dnsRules.first()
+                val seed = rules.firstOrNull { it.cfApiKey.isNotBlank() }
+                if (seed != null) {
+                    saveCfGlobalConfig(
+                        CfGlobalConfig(
+                            zoneId = seed.cfZoneId,
+                            email = seed.cfEmail,
+                            apiKey = seed.cfApiKey
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    /** Effective rule for syncing: global credentials win, per-rule values are the fallback. */
+    private fun withGlobalCredentials(rule: CfDnsRuleEntity): CfDnsRuleEntity {
+        val global = _cfGlobalConfig.value
+        if (!global.isConfigured) return rule
+        return rule.copy(
+            cfZoneId = global.zoneId.ifBlank { rule.cfZoneId },
+            cfEmail = global.email.ifBlank { rule.cfEmail },
+            cfApiKey = global.apiKey.ifBlank { rule.cfApiKey }
+        )
+    }
+
+    private val syncChannel = kotlinx.coroutines.channels.Channel<List<ScannedIp>>(kotlinx.coroutines.channels.Channel.CONFLATED)
+
+    init {
+        viewModelScope.launch {
+            for (scannedIps in syncChannel) {
+                if (_isAutoSyncEnabled.value) {
+                    autoSyncEnabledDnsRulesRealTime(scannedIps)
+                }
+            }
+        }
+    }
 
     private val _speedThreshold = MutableStateFlow(prefs.getFloat("speed_threshold_mbps", 10f))
     val speedThreshold: StateFlow<Float> = _speedThreshold.asStateFlow()
@@ -156,10 +233,50 @@ class MainViewModel(
     fun startScan() {
         viewModelScope.launch {
             val config = _scanConfig.value
-            scannerEngine.startScan(config)
+            ruleLastSyncedIps.clear()
+            
+            // Get historical IPs to test first
+            val historicalEntities = repository.savedIps.first() 
+            val historicalIps = historicalEntities.map { it.ip }
+            
+            scannerEngine.startScan(
+                config,
+                historicalIps,
+                onIpFound = { currentResults ->
+                    syncChannel.trySend(currentResults)
+                },
+                onHistoricalResult = { tested, alive ->
+                    // Dead historical IPs are removed from the local store so the
+                    // next scan does not waste time re-testing them. Guard: if not
+                    // a single historical IP passed, assume a network outage and
+                    // keep the whole store untouched.
+                    if (alive.isNotEmpty()) {
+                        val dead = tested.filter { !alive.contains(it) }
+                        if (dead.isNotEmpty()) {
+                            repository.deleteIps(dead)
+                        }
+                    }
+                }
+            )
 
             // 扫描停后测速，只留速度达标的入库并同步
-            val qualified = scannerEngine.runSpeedTest(_speedThreshold.value.toDouble(), config.port)
+            val favoriteMapEarly = savedIps.value.associate { it.ip to it.isFavorite }
+            val qualified = scannerEngine.runSpeedTest(_speedThreshold.value.toDouble(), config.port) { ip ->
+                repository.saveIp(
+                    ScannedIpEntity(
+                        ip = ip.ip,
+                        dataCenter = ip.dataCenter,
+                        region = ip.region,
+                        city = ip.city,
+                        latencyMs = ip.latencyMs,
+                        testedAt = ip.testedAt,
+                        ipVersion = ip.ipVersion,
+                        isFavorite = favoriteMapEarly[ip.ip] ?: false,
+                        port = config.port,
+                        speedMbps = ip.speedMbps
+                    )
+                )
+            }
 
             // Save history when scan completes
             val state = scannerEngine.progressState.value
@@ -200,7 +317,7 @@ class MainViewModel(
                 val ipString = qualified.joinToString(",") { it.ip }
                 prefs.edit().putString("last_scan_ips", ipString).apply()
 
-                // Auto-sync enabled Cloudflare DNS rules
+                // Auto-sync enabled Cloudflare DNS rules (final check)
                 if (_isAutoSyncEnabled.value) {
                     autoSyncEnabledDnsRules(qualified)
                 }
@@ -249,7 +366,7 @@ class MainViewModel(
             }
 
             val ipSummaryStr = targetIps.joinToString(", ")
-            when (val result = dnsSyncService.syncDnsRecords(rule, targetIps)) {
+            when (val result = dnsSyncService.syncDnsRecords(withGlobalCredentials(rule), targetIps)) {
                 is SyncResult.Success -> {
                     repository.updateDnsRuleSyncResult(
                         rule.id,
@@ -279,13 +396,40 @@ class MainViewModel(
         }
     }
 
+    private val syncMutex = kotlinx.coroutines.sync.Mutex()
+    private val ruleLastSyncedIps = mutableMapOf<Long, List<String>>()
+
+    private suspend fun autoSyncEnabledDnsRulesRealTime(scannedIps: List<ScannedIp>) {
+        syncMutex.withLock {
+            val enabledRules = repository.getEnabledDnsRules()
+            for (rule in enabledRules) {
+                val targetIps = findBestMatchingIps(rule, scannedIps, rule.maxIpCount)
+                if (targetIps.isNotEmpty()) {
+                    val lastSynced = ruleLastSyncedIps[rule.id]
+                    if (targetIps != lastSynced) {
+                        val ipSummaryStr = targetIps.joinToString(", ")
+                        when (val result = dnsSyncService.syncDnsRecords(withGlobalCredentials(rule), targetIps)) {
+                            is SyncResult.Success -> {
+                                repository.updateDnsRuleSyncResult(rule.id, result.message, ipSummaryStr, System.currentTimeMillis())
+                                ruleLastSyncedIps[rule.id] = targetIps
+                            }
+                            is SyncResult.Error -> {
+                                repository.updateDnsRuleSyncResult(rule.id, result.message, ipSummaryStr, System.currentTimeMillis())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private suspend fun autoSyncEnabledDnsRules(scannedIps: List<ScannedIp>) {
         val enabledRules = repository.getEnabledDnsRules()
         for (rule in enabledRules) {
             val targetIps = findBestMatchingIps(rule, scannedIps, rule.maxIpCount)
             if (targetIps.isNotEmpty()) {
                 val ipSummaryStr = targetIps.joinToString(", ")
-                when (val result = dnsSyncService.syncDnsRecords(rule, targetIps)) {
+                when (val result = dnsSyncService.syncDnsRecords(withGlobalCredentials(rule), targetIps)) {
                     is SyncResult.Success -> {
                         repository.updateDnsRuleSyncResult(
                             rule.id,

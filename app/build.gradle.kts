@@ -19,8 +19,8 @@ android {
     targetSdk = 36
     
     // Auto-increment version code based on GitHub Actions run number
-    val runNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 2
-    versionCode = runNumber
+    val runNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 4
+    versionCode = 100 + runNumber
     versionName = "1.4.$runNumber"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"

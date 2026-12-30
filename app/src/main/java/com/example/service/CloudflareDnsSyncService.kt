@@ -144,7 +144,7 @@ class CloudflareDnsSyncService {
                     put("type", recordType)
                     put("name", rule.cfRecordName.trim())
                     put("content", ip.trim())
-                    put("ttl", 1)
+                    put("ttl", 60)
                     put("proxied", false)
                 }
 

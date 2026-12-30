@@ -15,3 +15,7 @@
 .cxx
 local.properties
 .env
+
+release_v*/
+
+release/

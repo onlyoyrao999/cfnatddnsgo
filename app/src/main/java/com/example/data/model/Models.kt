@@ -46,8 +46,23 @@ data class ScanConfig(
     val random: Boolean = true,
     val ipCount: Int = 2000,
     val useTls: Boolean = true,
-    val maxPerColo: Int = 10
+    val maxPerColo: Int = 10,
+    val coloLimits: Map<String, Int> = emptyMap()
 )
+
+/**
+ * Global Cloudflare account configuration, shared by all DNS sync rules.
+ * Configured once in the Sync screen; individual rules no longer carry
+ * their own Zone ID / email / API key.
+ */
+data class CfGlobalConfig(
+    val zoneId: String = "",
+    val email: String = "",
+    val apiKey: String = ""
+) {
+    val isConfigured: Boolean
+        get() = zoneId.isNotBlank() && apiKey.isNotBlank()
+}
 
 /**
  * Status of the local TCP proxy relay server

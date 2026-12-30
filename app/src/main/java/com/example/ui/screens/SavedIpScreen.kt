@@ -30,7 +30,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Slider
+import androidx.compose.material3.TextButton
+import androidx.compose.foundation.clickable
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -45,6 +48,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.model.ScannedIp
 import com.example.data.model.ScannedIpEntity
@@ -65,6 +69,8 @@ fun SavedIpScreen(
 ) {
     val context = LocalContext.current
     var filterFavoritesOnly by remember { mutableStateOf(false) }
+    var showSpeedSetting by remember { mutableStateOf(false) }
+    val speedThreshold by viewModel.speedThreshold.collectAsState()
 
     val displayedIps = if (filterFavoritesOnly) {
         savedIps.filter { it.isFavorite }
@@ -84,9 +90,9 @@ fun SavedIpScreen(
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Icon(
                     imageVector = Icons.Default.Storage,
-                    contentDescription = "Database",
+                    contentDescription = "测速设置",
                     tint = CfOrangePrimary,
-                    modifier = Modifier.size(28.dp)
+                    modifier = Modifier.size(28.dp).clickable { showSpeedSetting = true }
                 )
                 Spacer(modifier = Modifier.width(10.dp))
                 Column {
@@ -115,49 +121,6 @@ fun SavedIpScreen(
                         tint = PingRedSlow
                     )
                 }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        // 入库速度门槛设置
-        val speedThreshold by viewModel.speedThreshold.collectAsState()
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(14.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-        ) {
-            Column(modifier = Modifier.padding(12.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "入库速度门槛",
-                        style = MaterialTheme.typography.bodyMedium.copy(color = OffWhiteText)
-                    )
-                    Text(
-                        text = "≥ ${speedThreshold.toInt()} Mbps",
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            color = CfOrangePrimary,
-                            fontWeight = FontWeight.Bold
-                        )
-                    )
-                }
-                Slider(
-                    value = speedThreshold,
-                    onValueChange = { viewModel.setSpeedThreshold(it) },
-                    valueRange = 0f..100f,
-                    colors = SliderDefaults.colors(
-                        thumbColor = CfOrangePrimary,
-                        activeTrackColor = CfOrangePrimary
-                    )
-                )
-                Text(
-                    text = "扫描后测速，速度达到门槛的 IP 才存入本地储存",
-                    style = MaterialTheme.typography.bodySmall.copy(color = MutedText)
-                )
             }
         }
 
@@ -236,6 +199,40 @@ fun SavedIpScreen(
             }
         }
     }
+
+        if (showSpeedSetting) {
+            AlertDialog(
+                onDismissRequest = { showSpeedSetting = false },
+                title = { Text("入库速度门槛") },
+                text = {
+                    Column {
+                        Text(
+                            text = "≥ ${speedThreshold.toInt()} Mbps",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                color = CfOrangePrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        )
+                        Slider(
+                            value = speedThreshold,
+                            onValueChange = { viewModel.setSpeedThreshold(it) },
+                            valueRange = 0f..100f,
+                            colors = SliderDefaults.colors(
+                                thumbColor = CfOrangePrimary,
+                                activeTrackColor = CfOrangePrimary
+                            )
+                        )
+                        Text(
+                            text = "扫描后测速，速度达到门槛的 IP 才存入本地储存",
+                            style = MaterialTheme.typography.bodySmall.copy(color = MutedText)
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { showSpeedSetting = false }) { Text("完成") }
+                }
+            )
+        }
 }
 
 @Composable
@@ -256,48 +253,77 @@ fun SavedIpItemCard(
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+                .padding(12.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = entity.ip,
+                    maxLines = 1,
+                    softWrap = false,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.Bold,
+                        color = OffWhiteText
+                    )
+                )
+                Spacer(modifier = Modifier.width(8.dp))
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(CfOrangePrimary.copy(alpha = 0.2f))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                ) {
                     Text(
-                        text = entity.ip,
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontWeight = FontWeight.Bold,
-                            color = OffWhiteText
+                        text = entity.dataCenter,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            color = CfOrangePrimary,
+                            fontWeight = FontWeight.Bold
                         )
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(CfOrangePrimary.copy(alpha = 0.2f))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = entity.dataCenter,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                color = CfOrangePrimary,
-                                fontWeight = FontWeight.Bold
-                            )
-                        )
-                    }
                 }
-
-                Spacer(modifier = Modifier.height(4.dp))
-
+                Spacer(modifier = Modifier.weight(1f))
+                IconButton(
+                    onClick = onSetAsProxy,
+                    modifier = Modifier.testTag("saved_set_proxy_${entity.ip}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Router,
+                        contentDescription = "设为代理",
+                        tint = NeonCyan
+                    )
+                }
+                IconButton(
+                    onClick = onToggleFavorite,
+                    modifier = Modifier.testTag("saved_favorite_${entity.ip}")
+                ) {
+                    Icon(
+                        imageVector = if (entity.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                        contentDescription = "收藏",
+                        tint = CfOrangePrimary
+                    )
+                }
+                IconButton(
+                    onClick = onDelete,
+                    modifier = Modifier.testTag("saved_delete_${entity.ip}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Delete,
+                        contentDescription = "删除",
+                        tint = MutedText
+                    )
+                }
+            }
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
                     text = "${entity.city.ifEmpty { "Cloudflare 边缘节点" }} • ${entity.region}",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.bodySmall.copy(color = MutedText)
                 )
-            }
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
                 if (entity.speedMbps > 0) {
                     Box(
                         modifier = Modifier
@@ -327,39 +353,6 @@ fun SavedIpItemCard(
                             color = latencyColor,
                             fontWeight = FontWeight.Bold
                         )
-                    )
-                }
-
-                IconButton(
-                    onClick = onSetAsProxy,
-                    modifier = Modifier.testTag("saved_set_proxy_${entity.ip}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Router,
-                        contentDescription = "设为代理",
-                        tint = NeonCyan
-                    )
-                }
-
-                IconButton(
-                    onClick = onToggleFavorite,
-                    modifier = Modifier.testTag("saved_favorite_${entity.ip}")
-                ) {
-                    Icon(
-                        imageVector = if (entity.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                        contentDescription = "收藏",
-                        tint = CfOrangePrimary
-                    )
-                }
-
-                IconButton(
-                    onClick = onDelete,
-                    modifier = Modifier.testTag("saved_delete_${entity.ip}")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Delete,
-                        contentDescription = "删除",
-                        tint = MutedText
                     )
                 }
             }
