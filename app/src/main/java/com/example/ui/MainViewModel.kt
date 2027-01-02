@@ -213,8 +213,9 @@ class MainViewModel(
         }
     }
 
-    // 流水线测速计数：已测 / 待测总数 / 达标数，本地储存页右上角显示
-    data class SpeedProgress(val done: Int = 0, val total: Int = 0, val qualified: Int = 0)
+    // 流水线测速计数（本轮）：已测 / 还剩待测 / 达标数，本地储存页右上角显示；
+    // 待测队列测空后清零，下一批重新数（无限模式数字不会无限涨）
+    data class SpeedProgress(val done: Int = 0, val pending: Int = 0, val qualified: Int = 0)
     private val _speedProgress = MutableStateFlow(SpeedProgress())
     val speedProgress: StateFlow<SpeedProgress> = _speedProgress.asStateFlow()
 
@@ -283,14 +284,22 @@ class MainViewModel(
             }
             fun enqueueSpeedTest(candidate: ScannedIp) {
                 if (!seenForSpeed.add(candidate.ip)) return
-                _speedProgress.value = _speedProgress.value.copy(total = _speedProgress.value.total + 1)
+                _speedProgress.value = _speedProgress.value.copy(pending = _speedProgress.value.pending + 1)
                 val job = viewModelScope.launch {
                     speedSemaphore.withPermit {
                         val speed = scannerEngine.speedTestOne(candidate.ip, config.port)
-                        _speedProgress.value = _speedProgress.value.copy(
-                            done = _speedProgress.value.done + 1,
-                            qualified = _speedProgress.value.qualified + if (speed >= threshold) 1 else 0
-                        )
+                        val sp = _speedProgress.value
+                        val newPending = (sp.pending - 1).coerceAtLeast(0)
+                        _speedProgress.value = if (newPending == 0) {
+                            // 队列测空，本轮结束，清零等下一批
+                            SpeedProgress()
+                        } else {
+                            sp.copy(
+                                done = sp.done + 1,
+                                pending = newPending,
+                                qualified = sp.qualified + if (speed >= threshold) 1 else 0
+                            )
+                        }
                         if (speed < threshold && candidate.ip in historicalIps.toSet()) {
                             // 本地已保存的 IP 复测不合格，清出仓库
                             repository.deleteIp(candidate.ip)

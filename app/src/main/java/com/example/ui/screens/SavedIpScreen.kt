@@ -112,10 +112,10 @@ fun SavedIpScreen(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (speedProgress.total > 0) {
+                if (speedProgress.pending > 0 || speedProgress.done > 0) {
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
-                            text = "测速 ${speedProgress.done}/${speedProgress.total}",
+                            text = "测速 已测${speedProgress.done} · 待测${speedProgress.pending}",
                             style = MaterialTheme.typography.bodyMedium.copy(
                                 fontWeight = FontWeight.Bold,
                                 color = CfOrangePrimary
