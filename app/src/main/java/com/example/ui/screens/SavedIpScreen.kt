@@ -250,7 +250,7 @@ fun SavedIpScreen(
                             )
                         )
                         Text(
-                            text = "扫描后测速，速度达到门槛的 IP 才存入本地储存",
+                            text = "边扫边测速，速度达到门槛的 IP 才存入本地储存",
                             style = MaterialTheme.typography.bodySmall.copy(color = MutedText)
                         )
                     }

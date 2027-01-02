@@ -256,6 +256,15 @@ class MainViewModel(
                 }
             }
 
+            // 仓库里速度已低于门槛的，扫描一开始就清掉，不等复测排队
+            val thresholdNow = _speedThreshold.value.toDouble()
+            val belowThreshold = repository.savedIps.first()
+                .filter { it.speedMbps > 0 && it.speedMbps < thresholdNow }
+                .map { it.ip }
+            if (belowThreshold.isNotEmpty()) {
+                repository.deleteIps(belowThreshold)
+            }
+
             // Get historical IPs to test first
             val historicalEntities = repository.savedIps.first() 
             val historicalIps = historicalEntities.map { it.ip }
