@@ -316,11 +316,32 @@ class MainViewModel(
                 speedJobs.add(job)
             }
 
+            // 第一遍先扫本地已保存的：能通的立刻同步出去（按已存速度排），
+            // 不通的由 onHistoricalResult 清掉；之后新扫到的走测速流水线，
+            // 测速合格的再存回本地仓库并攒批同步。
+            val historicalSet = historicalIps.toSet()
+            val storedSpeed = historicalEntities.associate { it.ip to it.speedMbps }
+            val reachableHistorical = java.util.concurrent.ConcurrentHashMap<String, ScannedIp>()
             scannerEngine.startScan(
                 config,
                 historicalIps,
                 onIpFound = { currentResults ->
-                    currentResults.forEach { enqueueSpeedTest(it) }
+                    var historicalChanged = false
+                    currentResults.forEach { ip ->
+                        if (ip.ip in historicalSet) {
+                            if (reachableHistorical.put(ip.ip, ip.copy(speedMbps = storedSpeed[ip.ip] ?: 0.0)) == null) {
+                                historicalChanged = true
+                            }
+                        } else {
+                            enqueueSpeedTest(ip)
+                        }
+                    }
+                    if (historicalChanged && reachableHistorical.isNotEmpty()) {
+                        val snapshot = reachableHistorical.values.sortedWith(
+                            compareByDescending<ScannedIp> { it.speedMbps }.thenBy { it.latencyMs }
+                        )
+                        syncChannel.trySend(snapshot)
+                    }
                 },
                 onHistoricalResult = { tested, alive ->
                     // Dead historical IPs are removed from the local store so the
@@ -338,7 +359,9 @@ class MainViewModel(
 
             // 扫描结束：最终名单里还没测过的补进流水线；
             // 不等测速全部跑完，剩下的在后台继续测、继续入库、继续攒批同步
-            scannerEngine.progressState.value.results.forEach { enqueueSpeedTest(it) }
+            scannerEngine.progressState.value.results
+                .filter { it.ip !in historicalSet }
+                .forEach { enqueueSpeedTest(it) }
             val qualified = qualifiedList.distinctBy { it.ip }.sortedWith(
                 compareByDescending<ScannedIp> { it.speedMbps }.thenBy { it.latencyMs }
             )
