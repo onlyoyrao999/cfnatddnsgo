@@ -291,6 +291,10 @@ class MainViewModel(
                             done = _speedProgress.value.done + 1,
                             qualified = _speedProgress.value.qualified + if (speed >= threshold) 1 else 0
                         )
+                        if (speed < threshold && candidate.ip in historicalIps.toSet()) {
+                            // 本地已保存的 IP 复测不合格，清出仓库
+                            repository.deleteIp(candidate.ip)
+                        }
                         if (speed >= threshold) {
                             val withSpeed = candidate.copy(speedMbps = speed)
                             qualifiedList.add(withSpeed)
@@ -332,9 +336,9 @@ class MainViewModel(
                             if (reachableHistorical.put(ip.ip, ip.copy(speedMbps = storedSpeed[ip.ip] ?: 0.0)) == null) {
                                 historicalChanged = true
                             }
-                        } else {
-                            enqueueSpeedTest(ip)
                         }
+                        // 历史和新扫到的都进测速流水线，合格才留在/存回本地
+                        enqueueSpeedTest(ip)
                     }
                     if (historicalChanged && reachableHistorical.isNotEmpty()) {
                         val snapshot = reachableHistorical.values.sortedWith(
@@ -359,9 +363,7 @@ class MainViewModel(
 
             // 扫描结束：最终名单里还没测过的补进流水线；
             // 不等测速全部跑完，剩下的在后台继续测、继续入库、继续攒批同步
-            scannerEngine.progressState.value.results
-                .filter { it.ip !in historicalSet }
-                .forEach { enqueueSpeedTest(it) }
+            scannerEngine.progressState.value.results.forEach { enqueueSpeedTest(it) }
             val qualified = qualifiedList.distinctBy { it.ip }.sortedWith(
                 compareByDescending<ScannedIp> { it.speedMbps }.thenBy { it.latencyMs }
             )
