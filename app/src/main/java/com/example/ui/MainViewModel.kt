@@ -215,7 +215,7 @@ class MainViewModel(
 
     // 流水线测速计数（本轮）：已测 / 还剩待测 / 达标数，本地储存页右上角显示；
     // 待测队列测空后清零，下一批重新数（无限模式数字不会无限涨）
-    data class SpeedProgress(val done: Int = 0, val pending: Int = 0, val qualified: Int = 0)
+    data class SpeedProgress(val done: Int = 0, val pending: Int = 0, val qualified: Int = 0, val infinite: Boolean = false)
     private val _speedProgress = MutableStateFlow(SpeedProgress())
     val speedProgress: StateFlow<SpeedProgress> = _speedProgress.asStateFlow()
 
@@ -262,7 +262,8 @@ class MainViewModel(
 
             // 流水线：边扫边测速，达标即入库，同步攒批上传
             // （每攒够 5 个新达标、或距上次同步满 15 秒，同步一次）
-            _speedProgress.value = SpeedProgress()
+            val infiniteMode = config.ipCount >= 10000
+            _speedProgress.value = SpeedProgress(infinite = infiniteMode)
             val threshold = _speedThreshold.value.toDouble()
             val favoriteMapEarly = savedIps.value.associate { it.ip to it.isFavorite }
             val seenForSpeed = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -287,15 +288,16 @@ class MainViewModel(
                 val speed = scannerEngine.speedTestOne(candidate.ip, config.port)
                 val sp = _speedProgress.value
                 val newPending = (sp.pending - 1).coerceAtLeast(0)
-                _speedProgress.value = if (newPending == 0) {
-                    // 队列测空，本轮结束，清零等下一批
-                    SpeedProgress()
-                } else {
-                    sp.copy(
-                        done = sp.done + 1,
-                        pending = newPending,
-                        qualified = sp.qualified + if (speed >= threshold) 1 else 0
-                    )
+                val newDone = sp.done + 1
+                val newQualified = sp.qualified + if (speed >= threshold) 1 else 0
+                _speedProgress.value = when {
+                    // 无限模式：以 100 个为一轮，测满 100 清零重数
+                    sp.infinite && newDone >= 100 ->
+                        SpeedProgress(pending = newPending, infinite = true)
+                    newPending == 0 && !sp.infinite ->
+                        // 队列测空，本轮结束，清零等下一批
+                        SpeedProgress()
+                    else -> sp.copy(done = newDone, pending = newPending, qualified = newQualified)
                 }
                 if (speed < threshold && candidate.ip in historicalIps.toSet()) {
                     // 本地已保存的 IP 复测不合格，清出仓库

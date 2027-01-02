@@ -112,7 +112,16 @@ fun SavedIpScreen(
             }
 
             Row(verticalAlignment = Alignment.CenterVertically) {
-                if (speedProgress.pending > 0 || speedProgress.done > 0) {
+                if (speedProgress.infinite) {
+                    // 无限模式只显示达标数，100 个一轮
+                    Text(
+                        text = "达标 ${speedProgress.qualified} 个",
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            color = CfOrangePrimary
+                        )
+                    )
+                } else if (speedProgress.pending > 0 || speedProgress.done > 0) {
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
                             text = "测速 已测${speedProgress.done} · 待测${speedProgress.pending}",
