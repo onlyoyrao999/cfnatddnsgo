@@ -325,9 +325,9 @@ class MainViewModel(
                 }
             )
 
-            // 扫描结束：把最终名单里还没测过的补进流水线，等测速全部跑完
+            // 扫描结束：最终名单里还没测过的补进流水线；
+            // 不等测速全部跑完，剩下的在后台继续测、继续入库、继续攒批同步
             scannerEngine.progressState.value.results.forEach { enqueueSpeedTest(it) }
-            speedJobs.forEach { it.join() }
             val qualified = qualifiedList.distinctBy { it.ip }.sortedWith(
                 compareByDescending<ScannedIp> { it.speedMbps }.thenBy { it.latencyMs }
             )
