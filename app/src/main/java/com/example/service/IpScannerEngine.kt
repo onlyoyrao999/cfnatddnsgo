@@ -362,6 +362,10 @@ class IpScannerEngine(private val context: Context) {
         qualified
     }
 
+    /** 流水线用：测单个 IP 的下载速度 (Mbps)，失败 0.0 */
+    suspend fun speedTestOne(ip: String, port: Int = 443): Double =
+        withContext(Dispatchers.IO) { testIpSpeed(ip, port) }
+
     /** 真走被测 IP 下载 speed.cloudflare.com 测速文件，返回 Mbps，失败 0.0 */
     private fun testIpSpeed(ip: String, port: Int = 443, maxBytes: Long = 5L * 1024 * 1024, deadlineMs: Long = 6000): Double {
         val start = System.currentTimeMillis()

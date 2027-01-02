@@ -27,6 +27,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.sync.withLock
 
 import android.content.SharedPreferences
@@ -252,12 +253,63 @@ class MainViewModel(
             // Get historical IPs to test first
             val historicalEntities = repository.savedIps.first() 
             val historicalIps = historicalEntities.map { it.ip }
-            
+
+            // 流水线：边扫边测速，达标即入库，同步攒批上传
+            // （每攒够 5 个新达标、或距上次同步满 15 秒，同步一次）
+            val threshold = _speedThreshold.value.toDouble()
+            val favoriteMapEarly = savedIps.value.associate { it.ip to it.isFavorite }
+            val seenForSpeed = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+            val qualifiedList = java.util.concurrent.ConcurrentLinkedQueue<ScannedIp>()
+            val speedSemaphore = kotlinx.coroutines.sync.Semaphore(3)
+            val speedJobs = java.util.concurrent.ConcurrentLinkedQueue<kotlinx.coroutines.Job>()
+            val qualifiedSinceSync = java.util.concurrent.atomic.AtomicInteger(0)
+            val lastSyncMs = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
+            fun maybeBatchSync() {
+                val now = System.currentTimeMillis()
+                if (qualifiedSinceSync.get() >= 5 || now - lastSyncMs.get() >= 15_000) {
+                    qualifiedSinceSync.set(0)
+                    lastSyncMs.set(now)
+                    val snapshot = qualifiedList.sortedWith(
+                        compareByDescending<ScannedIp> { it.speedMbps }.thenBy { it.latencyMs }
+                    )
+                    if (snapshot.isNotEmpty()) syncChannel.trySend(snapshot)
+                }
+            }
+            fun enqueueSpeedTest(candidate: ScannedIp) {
+                if (!seenForSpeed.add(candidate.ip)) return
+                val job = viewModelScope.launch {
+                    speedSemaphore.withPermit {
+                        val speed = scannerEngine.speedTestOne(candidate.ip, config.port)
+                        if (speed >= threshold) {
+                            val withSpeed = candidate.copy(speedMbps = speed)
+                            qualifiedList.add(withSpeed)
+                            repository.saveIp(
+                                ScannedIpEntity(
+                                    ip = withSpeed.ip,
+                                    dataCenter = withSpeed.dataCenter,
+                                    region = withSpeed.region,
+                                    city = withSpeed.city,
+                                    latencyMs = withSpeed.latencyMs,
+                                    testedAt = withSpeed.testedAt,
+                                    ipVersion = withSpeed.ipVersion,
+                                    isFavorite = favoriteMapEarly[withSpeed.ip] ?: false,
+                                    port = config.port,
+                                    speedMbps = withSpeed.speedMbps
+                                )
+                            )
+                            qualifiedSinceSync.incrementAndGet()
+                            maybeBatchSync()
+                        }
+                    }
+                }
+                speedJobs.add(job)
+            }
+
             scannerEngine.startScan(
                 config,
                 historicalIps,
                 onIpFound = { currentResults ->
-                    syncChannel.trySend(currentResults)
+                    currentResults.forEach { enqueueSpeedTest(it) }
                 },
                 onHistoricalResult = { tested, alive ->
                     // Dead historical IPs are removed from the local store so the
@@ -273,24 +325,12 @@ class MainViewModel(
                 }
             )
 
-            // 扫描停后测速，只留速度达标的入库并同步
-            val favoriteMapEarly = savedIps.value.associate { it.ip to it.isFavorite }
-            val qualified = scannerEngine.runSpeedTest(_speedThreshold.value.toDouble(), config.port) { ip ->
-                repository.saveIp(
-                    ScannedIpEntity(
-                        ip = ip.ip,
-                        dataCenter = ip.dataCenter,
-                        region = ip.region,
-                        city = ip.city,
-                        latencyMs = ip.latencyMs,
-                        testedAt = ip.testedAt,
-                        ipVersion = ip.ipVersion,
-                        isFavorite = favoriteMapEarly[ip.ip] ?: false,
-                        port = config.port,
-                        speedMbps = ip.speedMbps
-                    )
-                )
-            }
+            // 扫描结束：把最终名单里还没测过的补进流水线，等测速全部跑完
+            scannerEngine.progressState.value.results.forEach { enqueueSpeedTest(it) }
+            speedJobs.forEach { it.join() }
+            val qualified = qualifiedList.distinctBy { it.ip }.sortedWith(
+                compareByDescending<ScannedIp> { it.speedMbps }.thenBy { it.latencyMs }
+            )
 
             // Save history when scan completes
             val state = scannerEngine.progressState.value
