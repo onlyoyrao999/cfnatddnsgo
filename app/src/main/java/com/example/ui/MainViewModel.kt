@@ -267,7 +267,8 @@ class MainViewModel(
             val favoriteMapEarly = savedIps.value.associate { it.ip to it.isFavorite }
             val seenForSpeed = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
             val qualifiedList = java.util.concurrent.ConcurrentLinkedQueue<ScannedIp>()
-            val speedSemaphore = kotlinx.coroutines.sync.Semaphore(3)
+            // 测速队列：最新扫到的先测（栈式取最新），3 个工人并行
+            val speedQueue = java.util.concurrent.ConcurrentLinkedDeque<ScannedIp>()
             val speedJobs = java.util.concurrent.ConcurrentLinkedQueue<kotlinx.coroutines.Job>()
             val qualifiedSinceSync = java.util.concurrent.atomic.AtomicInteger(0)
             val lastSyncMs = java.util.concurrent.atomic.AtomicLong(System.currentTimeMillis())
@@ -282,53 +283,64 @@ class MainViewModel(
                     if (snapshot.isNotEmpty()) syncChannel.trySend(snapshot)
                 }
             }
-            fun enqueueSpeedTest(candidate: ScannedIp) {
-                if (!seenForSpeed.add(candidate.ip)) return
-                _speedProgress.value = _speedProgress.value.copy(pending = _speedProgress.value.pending + 1)
-                val job = viewModelScope.launch {
-                    speedSemaphore.withPermit {
-                        val speed = scannerEngine.speedTestOne(candidate.ip, config.port)
-                        val sp = _speedProgress.value
-                        val newPending = (sp.pending - 1).coerceAtLeast(0)
-                        _speedProgress.value = if (newPending == 0) {
-                            // 队列测空，本轮结束，清零等下一批
-                            SpeedProgress()
+            suspend fun processSpeedCandidate(candidate: ScannedIp) {
+                val speed = scannerEngine.speedTestOne(candidate.ip, config.port)
+                val sp = _speedProgress.value
+                val newPending = (sp.pending - 1).coerceAtLeast(0)
+                _speedProgress.value = if (newPending == 0) {
+                    // 队列测空，本轮结束，清零等下一批
+                    SpeedProgress()
+                } else {
+                    sp.copy(
+                        done = sp.done + 1,
+                        pending = newPending,
+                        qualified = sp.qualified + if (speed >= threshold) 1 else 0
+                    )
+                }
+                if (speed < threshold && candidate.ip in historicalIps.toSet()) {
+                    // 本地已保存的 IP 复测不合格，清出仓库
+                    repository.deleteIp(candidate.ip)
+                }
+                if (speed >= threshold) {
+                    val withSpeed = candidate.copy(speedMbps = speed)
+                    qualifiedList.add(withSpeed)
+                    repository.saveIp(
+                        ScannedIpEntity(
+                            ip = withSpeed.ip,
+                            dataCenter = withSpeed.dataCenter,
+                            region = withSpeed.region,
+                            city = withSpeed.city,
+                            latencyMs = withSpeed.latencyMs,
+                            testedAt = withSpeed.testedAt,
+                            ipVersion = withSpeed.ipVersion,
+                            isFavorite = favoriteMapEarly[withSpeed.ip] ?: false,
+                            port = config.port,
+                            speedMbps = withSpeed.speedMbps
+                        )
+                    )
+                    qualifiedSinceSync.incrementAndGet()
+                    maybeBatchSync()
+                }
+            }
+            // 3 个测速工人：永远先取队列里最新扫到的那个
+            repeat(3) {
+                val worker = viewModelScope.launch {
+                    while (true) {
+                        val candidate = speedQueue.pollFirst()
+                        if (candidate == null) {
+                            kotlinx.coroutines.delay(200)
                         } else {
-                            sp.copy(
-                                done = sp.done + 1,
-                                pending = newPending,
-                                qualified = sp.qualified + if (speed >= threshold) 1 else 0
-                            )
-                        }
-                        if (speed < threshold && candidate.ip in historicalIps.toSet()) {
-                            // 本地已保存的 IP 复测不合格，清出仓库
-                            repository.deleteIp(candidate.ip)
-                        }
-                        if (speed >= threshold) {
-                            val withSpeed = candidate.copy(speedMbps = speed)
-                            qualifiedList.add(withSpeed)
-                            repository.saveIp(
-                                ScannedIpEntity(
-                                    ip = withSpeed.ip,
-                                    dataCenter = withSpeed.dataCenter,
-                                    region = withSpeed.region,
-                                    city = withSpeed.city,
-                                    latencyMs = withSpeed.latencyMs,
-                                    testedAt = withSpeed.testedAt,
-                                    ipVersion = withSpeed.ipVersion,
-                                    isFavorite = favoriteMapEarly[withSpeed.ip] ?: false,
-                                    port = config.port,
-                                    speedMbps = withSpeed.speedMbps
-                                )
-                            )
-                            qualifiedSinceSync.incrementAndGet()
-                            maybeBatchSync()
+                            processSpeedCandidate(candidate)
                         }
                     }
                 }
-                speedJobs.add(job)
+                speedJobs.add(worker)
             }
-
+            fun enqueueSpeedTest(candidate: ScannedIp) {
+                if (!seenForSpeed.add(candidate.ip)) return
+                _speedProgress.value = _speedProgress.value.copy(pending = _speedProgress.value.pending + 1)
+                speedQueue.addFirst(candidate)
+            }
             // 第一遍先扫本地已保存的：能通的立刻同步出去（按已存速度排），
             // 不通的由 onHistoricalResult 清掉；之后新扫到的走测速流水线，
             // 测速合格的再存回本地仓库并攒批同步。
