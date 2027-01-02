@@ -341,10 +341,10 @@ class MainViewModel(
             fun enqueueSpeedTest(candidate: ScannedIp) {
                 if (!seenForSpeed.add(candidate.ip)) return
                 speedQueue.addFirst(candidate)
-                // 待测队列封顶 30：扫得比测得快时，挤掉最旧的待测，
-                // 数字不会无限涨；被挤掉的以后再扫到还能重新排队
+                // 无限模式待测队列封顶 30：扫得比测得快时挤掉最旧的待测，
+                // 数字不会无限涨；指定模式不封顶，总数本来就不固定
                 var dropped = 0
-                while (speedQueue.size > 30) {
+                while (infiniteMode && speedQueue.size > 30) {
                     val old = speedQueue.pollLast() ?: break
                     seenForSpeed.remove(old.ip)
                     dropped++
