@@ -71,6 +71,7 @@ fun SavedIpScreen(
     var filterFavoritesOnly by remember { mutableStateOf(false) }
     var showSpeedSetting by remember { mutableStateOf(false) }
     val speedThreshold by viewModel.speedThreshold.collectAsState()
+    val speedProgress by viewModel.speedProgress.collectAsState()
 
     val displayedIps = if (filterFavoritesOnly) {
         savedIps.filter { it.isFavorite }
@@ -110,7 +111,23 @@ fun SavedIpScreen(
                 }
             }
 
-            if (savedIps.isNotEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (speedProgress.total > 0) {
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = "测速 ${speedProgress.done}/${speedProgress.total}",
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                color = CfOrangePrimary
+                            )
+                        )
+                        Text(
+                            text = "达标 ${speedProgress.qualified} 个",
+                            style = MaterialTheme.typography.bodySmall.copy(color = MutedText)
+                        )
+                    }
+                }
+                if (savedIps.isNotEmpty()) {
                 IconButton(
                     onClick = { viewModel.clearSavedIps() },
                     modifier = Modifier.testTag("clear_all_saved_ips")
@@ -120,6 +137,7 @@ fun SavedIpScreen(
                         contentDescription = "清除全部",
                         tint = PingRedSlow
                     )
+                }
                 }
             }
         }

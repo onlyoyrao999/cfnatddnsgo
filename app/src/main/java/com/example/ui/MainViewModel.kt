@@ -213,6 +213,11 @@ class MainViewModel(
         }
     }
 
+    // 流水线测速计数：已测 / 待测总数 / 达标数，本地储存页右上角显示
+    data class SpeedProgress(val done: Int = 0, val total: Int = 0, val qualified: Int = 0)
+    private val _speedProgress = MutableStateFlow(SpeedProgress())
+    val speedProgress: StateFlow<SpeedProgress> = _speedProgress.asStateFlow()
+
     private val _speedThreshold = MutableStateFlow(prefs.getFloat("speed_threshold_mbps", 10f))
     val speedThreshold: StateFlow<Float> = _speedThreshold.asStateFlow()
 
@@ -256,6 +261,7 @@ class MainViewModel(
 
             // 流水线：边扫边测速，达标即入库，同步攒批上传
             // （每攒够 5 个新达标、或距上次同步满 15 秒，同步一次）
+            _speedProgress.value = SpeedProgress()
             val threshold = _speedThreshold.value.toDouble()
             val favoriteMapEarly = savedIps.value.associate { it.ip to it.isFavorite }
             val seenForSpeed = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -277,9 +283,14 @@ class MainViewModel(
             }
             fun enqueueSpeedTest(candidate: ScannedIp) {
                 if (!seenForSpeed.add(candidate.ip)) return
+                _speedProgress.value = _speedProgress.value.copy(total = _speedProgress.value.total + 1)
                 val job = viewModelScope.launch {
                     speedSemaphore.withPermit {
                         val speed = scannerEngine.speedTestOne(candidate.ip, config.port)
+                        _speedProgress.value = _speedProgress.value.copy(
+                            done = _speedProgress.value.done + 1,
+                            qualified = _speedProgress.value.qualified + if (speed >= threshold) 1 else 0
+                        )
                         if (speed >= threshold) {
                             val withSpeed = candidate.copy(speedMbps = speed)
                             qualifiedList.add(withSpeed)
