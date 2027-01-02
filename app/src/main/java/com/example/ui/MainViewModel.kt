@@ -235,6 +235,20 @@ class MainViewModel(
             val config = _scanConfig.value
             ruleLastSyncedIps.clear()
             
+            // 锁定地区之外的已存 IP，每次扫描先删掉，只保留锁定地区的
+            val lockedColos = config.coloFilter.split(",")
+                .map { it.trim().uppercase() }
+                .filter { it.isNotEmpty() && it != "ALL" }
+                .toSet()
+            if (lockedColos.isNotEmpty()) {
+                val outOfRegion = repository.savedIps.first()
+                    .filter { it.dataCenter.uppercase() !in lockedColos }
+                    .map { it.ip }
+                if (outOfRegion.isNotEmpty()) {
+                    repository.deleteIps(outOfRegion)
+                }
+            }
+
             // Get historical IPs to test first
             val historicalEntities = repository.savedIps.first() 
             val historicalIps = historicalEntities.map { it.ip }

@@ -193,16 +193,16 @@ class IpScannerEngine(private val context: Context) {
                             val currentScanned = scannedCounter.incrementAndGet()
 
                             if (scannedIp != null && scannedIp.isValid && !scannedIp.dataCenter.equals("CF", ignoreCase = true)) {
-                                // Passed the real connectivity test: this historical IP is
-                                // alive, regardless of colo filter / per-colo quota below.
-                                if (batchIsHistorical) {
-                                    historicalAlive.add(scannedIp.ip)
-                                }
                                 var matchesFilter = true
                                 if (!isAllRegions && filters.isNotEmpty()) {
                                     matchesFilter = filters.any { filter ->
                                         scannedIp.dataCenter.equals(filter, ignoreCase = true)
                                     }
+                                }
+                                // 历史 IP 只有地区在锁定筛选内才算活着保留；
+                                // 不在锁定地区的，本轮扫描后从本地仓库删掉。
+                                if (batchIsHistorical && matchesFilter) {
+                                    historicalAlive.add(scannedIp.ip)
                                 }
 
                                 if (matchesFilter) {
