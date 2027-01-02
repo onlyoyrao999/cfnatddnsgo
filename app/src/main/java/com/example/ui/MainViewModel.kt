@@ -338,8 +338,17 @@ class MainViewModel(
             }
             fun enqueueSpeedTest(candidate: ScannedIp) {
                 if (!seenForSpeed.add(candidate.ip)) return
-                _speedProgress.value = _speedProgress.value.copy(pending = _speedProgress.value.pending + 1)
                 speedQueue.addFirst(candidate)
+                // 待测队列封顶 30：扫得比测得快时，挤掉最旧的待测，
+                // 数字不会无限涨；被挤掉的以后再扫到还能重新排队
+                var dropped = 0
+                while (speedQueue.size > 30) {
+                    val old = speedQueue.pollLast() ?: break
+                    seenForSpeed.remove(old.ip)
+                    dropped++
+                }
+                val sp = _speedProgress.value
+                _speedProgress.value = sp.copy(pending = (sp.pending + 1 - dropped).coerceAtLeast(0))
             }
             // 第一遍先扫本地已保存的：能通的立刻同步出去（按已存速度排），
             // 不通的由 onHistoricalResult 清掉；之后新扫到的走测速流水线，
